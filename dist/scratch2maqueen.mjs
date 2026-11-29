@@ -1238,6 +1238,7 @@ class Scratch2MaqueenBlocks {
                         COLOR: {
                             type: ArgumentType.STRING,
                             menu: 'headlightColor',
+                            acceptReporters: true,
                             defaultValue: HeadlightColor.WHITE
                         }
                     }
@@ -1254,6 +1255,7 @@ class Scratch2MaqueenBlocks {
                         COLOR: {
                             type: ArgumentType.STRING,
                             menu: 'headlightColor',
+                            acceptReporters: true,
                             defaultValue: HeadlightColor.WHITE
                         }
                     }
