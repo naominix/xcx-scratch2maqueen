@@ -12,7 +12,7 @@ Maqueen Lite／Maqueen Lite V5 ロボットカーを、Scratch2Maqueen ファー
 
 1. micro:bit に Scratch2Maqueen ファームウェアの HEX を書き込みます（scratch2maqueen リポジトリの firmware-v1.1.0 以降。V5 の色変更ブロックには第2段階対応ファームウェアが必要です）
 2. Xcratch の拡張機能読み込みで、この `.mjs` の URL を指定します（ローカル確認時はローカルサーバー等で配信してください）
-3. 「Maqueen に接続する」ブロックを実行し、デバイス選択で micro:bit を選びます
+3. エディタ左下の接続ボタン、または「Maqueen に接続する」ブロックを実行し、デバイス選択で micro:bit を選びます
 
 ## ブロック
 

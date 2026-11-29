@@ -8,8 +8,11 @@
  * write characteristic ...da02, command frames [0xA0, slot, lo, hi].
  *
  * Differences from the built-in version: the Scratch Link transport
- * is replaced with Web Bluetooth (Chrome / Edge), and connection is
- * handled by explicit blocks instead of the peripheral status button.
+ * is replaced with Web Bluetooth (Chrome / Edge). Connection works
+ * both from the editor's connection (status) button and from the
+ * connect block: this module registers its peripheral object with
+ * the runtime, following the same scan / connect / disconnect
+ * protocol as the vm's own WebBLE io class.
  *
  * This is an extension for Xcratch.
  */
@@ -86,7 +89,9 @@ const G = 1024;
  */
 class MaqueenPeripheral {
 
-    constructor () {
+    constructor (runtime) {
+        this._runtime = runtime;
+
         /**
          * The most recently received value for each sensor.
          * @type {Object.<string, number>}
@@ -121,6 +126,7 @@ class MaqueenPeripheral {
         });
 
         this._device = null;
+        this._server = null;
         this._writeChar = null;
         this._connected = false;
         this._writeQueue = Promise.resolve();
@@ -213,44 +219,103 @@ class MaqueenPeripheral {
     }
 
     /**
-     * Ask the user to pick the micro:bit and connect to it.
-     * Must be called from a user gesture (a block click qualifies).
-     * @return {Promise} - a Promise that resolves when the connection attempt finishes.
+     * Emit a peripheral lifecycle event on the runtime, using the
+     * same event names and payloads as the vm's WebBLE io class.
+     * @param {string} name - the Runtime static event name.
+     * @param {object} [data] - the event payload, when the event has one.
+     * @private
+     */
+    _emitPeripheralEvent (name, data) {
+        if (!this._runtime || typeof this._runtime.emit !== 'function') return;
+        const eventName = this._runtime.constructor && this._runtime.constructor[name];
+        if (eventName) this._runtime.emit(eventName, data);
+    }
+
+    /**
+     * Start scanning for the micro:bit. Called by the editor's
+     * connection button (via the runtime) and by the connect block.
+     * With Web Bluetooth, scanning means asking the user to pick the
+     * device in the browser chooser; the runtime then calls back
+     * connect() with the chosen device id.
+     */
+    scan () {
+        if (this.isConnected()) return;
+        if (typeof navigator === 'undefined' || !navigator.bluetooth ||
+            !this._runtime || typeof this._runtime.connectPeripheral !== 'function') {
+            this._emitPeripheralEvent('PERIPHERAL_REQUEST_ERROR', {
+                message: 'Scratch lost connection to',
+                extensionId: EXTENSION_ID
+            });
+            return;
+        }
+        navigator.bluetooth.requestDevice({
+            filters: [{services: [BLEUUID.service]}]
+        }).then(device => {
+            this._device = device;
+            this._device.addEventListener('gattserverdisconnected', this._onDisconnected);
+            this._runtime.connectPeripheral(EXTENSION_ID, device.id);
+        }).catch(() => {
+            this._emitPeripheralEvent('PERIPHERAL_REQUEST_ERROR', {
+                message: 'Scratch lost connection to',
+                extensionId: EXTENSION_ID
+            });
+        });
+    }
+
+    /**
+     * Connect to the device chosen in scan(). Called by the runtime.
+     * @return {Promise} - a Promise that resolves when the connection is ready.
      */
     async connect () {
-        if (this._connected) return;
-        if (typeof navigator === 'undefined' || !navigator.bluetooth) return;
-        try {
-            this._device = await navigator.bluetooth.requestDevice({
-                filters: [{services: [BLEUUID.service]}]
+        if (!this._device) {
+            this._emitPeripheralEvent('PERIPHERAL_REQUEST_ERROR', {
+                message: 'Scratch lost connection to',
+                extensionId: EXTENSION_ID
             });
-            this._device.addEventListener('gattserverdisconnected', this._onDisconnected);
-            const server = await this._device.gatt.connect();
-            const service = await server.getPrimaryService(BLEUUID.service);
+            return;
+        }
+        try {
+            this._server = await this._device.gatt.connect();
+            this._connected = true;
+            this._emitPeripheralEvent('PERIPHERAL_CONNECTED');
+            const service = await this._server.getPrimaryService(BLEUUID.service);
             const notifyChar = await service.getCharacteristic(BLEUUID.rxChar);
             this._writeChar = await service.getCharacteristic(BLEUUID.txChar);
             await notifyChar.startNotifications();
             notifyChar.addEventListener('characteristicvaluechanged', this._onFrame);
-            this._connected = true;
         } catch (e) {
             this._connected = false;
+            this._server = null;
             this._writeChar = null;
+            this._emitPeripheralEvent('PERIPHERAL_REQUEST_ERROR', {
+                message: 'Scratch lost connection to',
+                extensionId: EXTENSION_ID
+            });
         }
     }
 
     /**
-     * Disconnect from the micro:bit.
+     * Disconnect from the micro:bit. Called by the editor's
+     * connection button (via the runtime) and by the disconnect block.
      */
     disconnect () {
-        if (this._device && this._device.gatt && this._device.gatt.connected) {
-            this._device.gatt.disconnect();
+        if (this._server) {
+            const server = this._server;
+            this._server = null;
+            server.disconnect();
         }
-        this._onDisconnected();
+        this._connected = false;
+        this._writeChar = null;
+        this._emitPeripheralEvent('PERIPHERAL_DISCONNECTED');
     }
 
     _onDisconnected () {
-        this._connected = false;
-        this._writeChar = null;
+        if (!this._connected && !this._server) return;
+        this.disconnect();
+        this._emitPeripheralEvent('PERIPHERAL_CONNECTION_LOST_ERROR', {
+            message: 'Scratch lost connection to',
+            extensionId: EXTENSION_ID
+        });
     }
 
     /**
@@ -258,7 +323,7 @@ class MaqueenPeripheral {
      * @return {boolean} - whether the micro:bit is connected.
      */
     isConnected () {
-        return this._connected;
+        return Boolean(this._server && this._server.connected);
     }
 
     /**
@@ -591,8 +656,13 @@ class Scratch2MaqueenBlocks {
         this.runtime = runtime;
         if (runtime && runtime.formatMessage) formatMessage = runtime.formatMessage;
 
-        // Create a new Maqueen peripheral instance
-        this._peripheral = new MaqueenPeripheral();
+        // Create a new Maqueen peripheral instance and register it
+        // with the runtime, so the editor shows the connection
+        // (status) button for this extension.
+        this._peripheral = new MaqueenPeripheral(runtime);
+        if (runtime && typeof runtime.registerPeripheralExtension === 'function') {
+            runtime.registerPeripheralExtension(EXTENSION_ID, this._peripheral);
+        }
 
         // Headlight colors chosen with the V5-only blocks. 0 means
         // that side has not received a color command yet, so the
@@ -610,7 +680,7 @@ class Scratch2MaqueenBlocks {
             name: Scratch2MaqueenBlocks.EXTENSION_NAME,
             extensionURL: Scratch2MaqueenBlocks.extensionURL,
             blockIconURI: blockIconURI,
-            showStatusButton: false,
+            showStatusButton: true,
             blocks: [
                 {
                     opcode: 'connect',
@@ -902,7 +972,7 @@ class Scratch2MaqueenBlocks {
     }
 
     connect () {
-        return this._peripheral.connect();
+        this._peripheral.scan();
     }
 
     disconnect () {
