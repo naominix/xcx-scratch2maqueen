@@ -5,7 +5,7 @@ Maqueen Lite／Maqueen Lite V5 ロボットカーを、Scratch2Maqueen ファー
 
 - 拡張 ID：`scratch2maqueen`
 - 配布ファイル：`dist/scratch2maqueen.mjs`（単体で動作する ES モジュール。`blockClass` と `entry` を export）
-- 接続方式：Web Bluetooth（Chrome／Edge）。Scratch Link は使いません
+- 接続方式：環境で自動切替。Web Bluetooth がある環境（Chrome／Edge）では Web Bluetooth、それ以外では Scratch Link（デスクトップ版 Scratch Link、および iPad の Scrub が内蔵する ScratchLinkKit）
 - 公開後の URL（予定）：`https://naominix.github.io/xcx-scratch2maqueen/dist/scratch2maqueen.mjs`
 
 ## 使い方

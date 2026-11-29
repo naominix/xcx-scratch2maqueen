@@ -7,12 +7,15 @@
  * of this extension: service 0xF005, notify characteristic ...da01,
  * write characteristic ...da02, command frames [0xA0, slot, lo, hi].
  *
- * Differences from the built-in version: the Scratch Link transport
- * is replaced with Web Bluetooth (Chrome / Edge). Connection works
- * both from the editor's connection (status) button and from the
- * connect block: this module registers its peripheral object with
- * the runtime, following the same scan / connect / disconnect
- * protocol as the vm's own WebBLE io class.
+ * Differences from the built-in version: the vm's BLE io class is
+ * re-implemented inside this module, with two transports chosen
+ * per environment — Web Bluetooth where the browser offers it
+ * (Chrome / Edge), and Scratch Link elsewhere (the desktop
+ * Scratch Link app, or Scrub's ScratchLinkKit on iPad). Connection
+ * works both from the editor's connection (status) button and from
+ * the connect block: this module registers its peripheral object
+ * with the runtime, following the same scan / connect / disconnect
+ * protocol as the vm's own BLE classes.
  *
  * This is an extension for Xcratch.
  */
@@ -85,7 +88,320 @@ const BLESendInterval = 100;
 const G = 1024;
 
 /**
- * Manage communication with the Maqueen firmware over Web Bluetooth.
+ * Encode bytes as a base64 string with the browser-native
+ * functions. (The vm's Base64Util relies on an npm package whose
+ * browser build performs an unguarded Node Buffer check, which
+ * breaks outside Chrome.)
+ * @param {Uint8Array} bytes - the bytes to encode.
+ * @returns {string} - the base64 string.
+ */
+const bytesToBase64 = bytes => {
+    let binary = '';
+    for (const value of bytes) binary += String.fromCharCode(value);
+    return btoa(binary);
+};
+
+/**
+ * Decode a base64 string into bytes.
+ * @param {string} base64 - the base64 string.
+ * @returns {Uint8Array} - the decoded bytes.
+ */
+const base64ToBytes = base64 => {
+    const binary = atob(base64);
+    return Uint8Array.from(binary, value => value.charCodeAt(0));
+};
+
+/**
+ * @param {object} [navigatorObject] - the navigator to inspect.
+ * @returns {boolean} - whether Web Bluetooth device picking is available.
+ */
+const supportsWebBluetooth = (navigatorObject = typeof navigator === 'undefined' ? null : navigator) =>
+    Boolean(navigatorObject && navigatorObject.bluetooth &&
+        typeof navigatorObject.bluetooth.requestDevice === 'function');
+
+/**
+ * @param {*} candidate - the value to test.
+ * @returns {boolean} - whether the candidate is a Scratch Link socket
+ * class that reports compatibility with the Safari helper protocol.
+ */
+const isScratchLinkSocketClass = candidate => Boolean(candidate &&
+    typeof candidate === 'function' &&
+    typeof candidate.isSafariHelperCompatible === 'function' &&
+    candidate.isSafariHelperCompatible());
+
+/**
+ * Find the socket class injected by Scrub (ScratchLinkKit), if any.
+ * Scrub publishes it as Scratch.ScratchLinkSafariSocket or as the
+ * global ScratchLinkKit.Socket.
+ * @param {object} [scope] - the global scope to inspect.
+ * @returns {Function|null} - the socket class, or null when absent.
+ */
+const getScrubSocketClass = (scope = typeof self === 'undefined' ? null : self) => {
+    const publishedSocket = scope && scope.Scratch && scope.Scratch.ScratchLinkSafariSocket;
+    if (isScratchLinkSocketClass(publishedSocket)) return publishedSocket;
+    try {
+        // eslint-disable-next-line no-undef
+        const injectedSocket = typeof ScratchLinkKit === 'undefined' ? null : ScratchLinkKit.Socket;
+        return isScratchLinkSocketClass(injectedSocket) ? injectedSocket : null;
+    } catch (e) {
+        return null;
+    }
+};
+
+/**
+ * How long to wait for Scrub's BLE session to acknowledge a
+ * discover request before retrying it (mirrors the Root extension).
+ * @type {number}
+ */
+const SCRUB_DISCOVERY_ACK_TIMEOUT_MS = 1000;
+
+/**
+ * How many times to retry the discover request in Scrub.
+ * @type {number}
+ */
+const SCRUB_DISCOVERY_ACK_ATTEMPTS = 30;
+
+/**
+ * A Scratch Link BLE session: a compact re-implementation of the
+ * vm's io/ble.js and its JSON-RPC layer, which a standalone
+ * extension module cannot import. It talks to a Scratch Link
+ * socket obtained from the runtime, or to the socket class Scrub
+ * injects (ScratchLinkKit), and drives the editor's connection UI
+ * through the same runtime events as the vm's own BLE class.
+ */
+class ScratchLinkSession {
+
+    /**
+     * @param {Runtime} runtime - the runtime (or an isolated facade
+     * exposing constructor / emit / getScratchLinkSocket when the
+     * socket comes from Scrub).
+     * @param {object} handlers - session callbacks.
+     * @param {Function} handlers.onConnected - called once the peripheral is connected.
+     * @param {Function} handlers.onMessage - called with the base64 message of each notification.
+     * @param {Function} handlers.onReset - called when the connection is lost.
+     * @param {boolean} handlers.scrubRetry - retry discover until Scrub's session acknowledges it.
+     */
+    constructor (runtime, handlers) {
+        this._runtime = runtime;
+        this._extensionId = EXTENSION_ID;
+        this._peripheralOptions = {filters: [{services: [BLEUUID.service]}]};
+        this._onConnected = handlers.onConnected;
+        this._onMessage = handlers.onMessage;
+        this._onReset = handlers.onReset;
+        this._scrubRetry = handlers.scrubRetry;
+
+        this._requestID = 0;
+        this._openRequests = {};
+        this._availablePeripherals = {};
+        this._connected = false;
+        this._discoverTimeoutID = null;
+        this._scrubDiscoveryAckTimer = null;
+        this._scrubDiscoveryAttempt = 0;
+
+        this._socket = runtime.getScratchLinkSocket('BLE');
+        this._socket.setOnOpen(() => this.requestPeripheral());
+        this._socket.setOnClose(() => this._handleDisconnectError());
+        this._socket.setOnError(() => this._handleRequestError());
+        this._socket.setHandleMessage(json => this._handleMessage(json));
+        this._socket.open();
+    }
+
+    _emit (name, data) {
+        const eventName = this._runtime.constructor && this._runtime.constructor[name];
+        if (eventName) this._runtime.emit(eventName, data);
+    }
+
+    _sendMessage (json) {
+        this._socket.sendMessage(json);
+    }
+
+    _sendRequest (method, params, id) {
+        const request = {jsonrpc: '2.0', method: method, params: params};
+        if (id !== null && typeof id !== 'undefined') request.id = id;
+        this._sendMessage(request);
+    }
+
+    sendRemoteRequest (method, params) {
+        const requestID = this._requestID++;
+        const promise = new Promise((resolve, reject) => {
+            this._openRequests[requestID] = {resolve: resolve, reject: reject};
+        });
+        this._sendRequest(method, params, requestID);
+        return promise;
+    }
+
+    _handleMessage (json) {
+        if (json.jsonrpc !== '2.0') return;
+        if (Object.prototype.hasOwnProperty.call(json, 'method')) {
+            const rawResult = this._didReceiveCall(json.method, json.params);
+            if (json.id !== null && typeof json.id !== 'undefined') {
+                Promise.resolve(rawResult).then(
+                    result => this._sendResponse(json.id, result),
+                    error => this._sendResponse(json.id, null, error));
+            }
+        } else {
+            const openRequest = this._openRequests[json.id];
+            delete this._openRequests[json.id];
+            if (openRequest) {
+                if (json.error) openRequest.reject(json.error);
+                else openRequest.resolve(json.result);
+            }
+        }
+    }
+
+    _sendResponse (id, result, error) {
+        const response = {jsonrpc: '2.0', id: id};
+        if (error) response.error = error;
+        else response.result = result || null;
+        this._sendMessage(response);
+    }
+
+    _didReceiveCall (method, params) {
+        switch (method) {
+        case 'didDiscoverPeripheral':
+            this._availablePeripherals[params.peripheralId] = params;
+            this._emit('PERIPHERAL_LIST_UPDATE', this._availablePeripherals);
+            if (this._discoverTimeoutID) {
+                clearTimeout(this._discoverTimeoutID);
+                this._discoverTimeoutID = null;
+            }
+            break;
+        case 'userDidPickPeripheral':
+            this._availablePeripherals[params.peripheralId] = params;
+            this._emit('USER_PICKED_PERIPHERAL', this._availablePeripherals);
+            if (this._discoverTimeoutID) {
+                clearTimeout(this._discoverTimeoutID);
+                this._discoverTimeoutID = null;
+            }
+            break;
+        case 'userDidNotPickPeripheral':
+            this._emit('PERIPHERAL_SCAN_TIMEOUT');
+            if (this._discoverTimeoutID) {
+                clearTimeout(this._discoverTimeoutID);
+                this._discoverTimeoutID = null;
+            }
+            break;
+        case 'characteristicDidChange':
+            if (this._onMessage) this._onMessage(params.message);
+            break;
+        case 'ping':
+            return 42;
+        }
+        return null;
+    }
+
+    requestPeripheral () {
+        this._availablePeripherals = {};
+        if (this._discoverTimeoutID) {
+            clearTimeout(this._discoverTimeoutID);
+            this._discoverTimeoutID = null;
+        }
+        if (this._scrubRetry) {
+            this._scrubDiscoveryAttempt = 0;
+            this._requestPeripheralWhenScrubIsReady();
+            return;
+        }
+        this._discoverTimeoutID = setTimeout(() => this._handleDiscoverTimeout(), 15000);
+        this.sendRemoteRequest('discover', this._peripheralOptions)
+            .catch(() => this._handleRequestError());
+    }
+
+    _requestPeripheralWhenScrubIsReady () {
+        const requestId = this._requestID;
+        const request = this.sendRemoteRequest('discover', this._peripheralOptions);
+        const attempt = this._scrubDiscoveryAttempt++;
+        this._scrubDiscoveryAckTimer = setTimeout(() => {
+            if (!this._openRequests[requestId]) return;
+            delete this._openRequests[requestId];
+            if (attempt + 1 < SCRUB_DISCOVERY_ACK_ATTEMPTS) {
+                this._requestPeripheralWhenScrubIsReady();
+            } else {
+                this._handleRequestError(new Error('Scrub BLE session did not become ready'));
+                this._handleDiscoverTimeout();
+            }
+        }, SCRUB_DISCOVERY_ACK_TIMEOUT_MS);
+        request.then(() => {
+            clearTimeout(this._scrubDiscoveryAckTimer);
+            this._scrubDiscoveryAckTimer = null;
+            this._discoverTimeoutID = setTimeout(() => this._handleDiscoverTimeout(), 15000);
+        }).catch(() => {
+            clearTimeout(this._scrubDiscoveryAckTimer);
+            this._scrubDiscoveryAckTimer = null;
+        });
+    }
+
+    connectPeripheral (id) {
+        return this.sendRemoteRequest('connect', {peripheralId: id}).then(() => {
+            this._connected = true;
+            this._emit('PERIPHERAL_CONNECTED');
+            if (this._onConnected) this._onConnected();
+        }).catch(() => this._handleRequestError());
+    }
+
+    startNotifications () {
+        return this.sendRemoteRequest('startNotifications', {
+            serviceId: BLEUUID.service,
+            characteristicId: BLEUUID.rxChar
+        }).catch(e => this._handleDisconnectError(e));
+    }
+
+    write (messageBase64) {
+        return this.sendRemoteRequest('write', {
+            serviceId: BLEUUID.service,
+            characteristicId: BLEUUID.txChar,
+            message: messageBase64,
+            encoding: 'base64',
+            withResponse: false
+        }).catch(e => this._handleDisconnectError(e));
+    }
+
+    disconnect () {
+        this._connected = false;
+        if (this._socket.isOpen()) this._socket.close();
+        if (this._discoverTimeoutID) {
+            clearTimeout(this._discoverTimeoutID);
+            this._discoverTimeoutID = null;
+        }
+        if (this._scrubDiscoveryAckTimer) {
+            clearTimeout(this._scrubDiscoveryAckTimer);
+            this._scrubDiscoveryAckTimer = null;
+        }
+        this._emit('PERIPHERAL_DISCONNECTED');
+    }
+
+    isConnected () {
+        return this._connected;
+    }
+
+    _handleDisconnectError () {
+        if (!this._connected) return;
+        this.disconnect();
+        if (this._onReset) this._onReset();
+        this._emit('PERIPHERAL_CONNECTION_LOST_ERROR', {
+            message: 'Scratch lost connection to',
+            extensionId: this._extensionId
+        });
+    }
+
+    _handleRequestError () {
+        this._emit('PERIPHERAL_REQUEST_ERROR', {
+            message: 'Scratch lost connection to',
+            extensionId: this._extensionId
+        });
+    }
+
+    _handleDiscoverTimeout () {
+        if (this._discoverTimeoutID) {
+            clearTimeout(this._discoverTimeoutID);
+            this._discoverTimeoutID = null;
+        }
+        this._emit('PERIPHERAL_SCAN_TIMEOUT');
+    }
+}
+
+/**
+ * Manage communication with the Maqueen firmware, over Web
+ * Bluetooth or Scratch Link depending on the environment.
  */
 class MaqueenPeripheral {
 
@@ -127,6 +443,7 @@ class MaqueenPeripheral {
 
         this._device = null;
         this._server = null;
+        this._session = null;
         this._writeChar = null;
         this._connected = false;
         this._writeQueue = Promise.resolve();
@@ -234,14 +551,27 @@ class MaqueenPeripheral {
     /**
      * Start scanning for the micro:bit. Called by the editor's
      * connection button (via the runtime) and by the connect block.
-     * With Web Bluetooth, scanning means asking the user to pick the
-     * device in the browser chooser; the runtime then calls back
-     * connect() with the chosen device id.
+     * The transport is chosen per environment: Web Bluetooth where
+     * the browser offers it (Chrome / Edge), otherwise Scratch Link
+     * (the desktop Scratch Link app, or Scrub's ScratchLinkKit).
      */
     scan () {
         if (this.isConnected()) return;
-        if (typeof navigator === 'undefined' || !navigator.bluetooth ||
-            !this._runtime || typeof this._runtime.connectPeripheral !== 'function') {
+        if (supportsWebBluetooth()) {
+            this._scanWebBluetooth();
+            return;
+        }
+        this._scanScratchLink();
+    }
+
+    /**
+     * Scan with Web Bluetooth: ask the user to pick the device in
+     * the browser chooser; the runtime then calls back connect()
+     * with the chosen device id.
+     * @private
+     */
+    _scanWebBluetooth () {
+        if (!this._runtime || typeof this._runtime.connectPeripheral !== 'function') {
             this._emitPeripheralEvent('PERIPHERAL_REQUEST_ERROR', {
                 message: 'Scratch lost connection to',
                 extensionId: EXTENSION_ID
@@ -263,10 +593,81 @@ class MaqueenPeripheral {
     }
 
     /**
+     * Scan with Scratch Link: open a BLE session (its constructor
+     * opens the socket, which starts discovery when ready) and let
+     * the editor's connection UI list the discovered peripherals.
+     * In Scrub, the socket comes from the injected ScratchLinkKit
+     * class, reached through an isolated runtime facade — the same
+     * arrangement as the Root extension.
+     * @private
+     */
+    _scanScratchLink () {
+        if (this._session) {
+            this._session.disconnect();
+            this._session = null;
+        }
+        const runtime = this._runtime;
+        const ScrubSocket = getScrubSocketClass();
+        let sessionRuntime = runtime;
+        if (ScrubSocket) {
+            if (!runtime) {
+                this._emitPeripheralEvent('PERIPHERAL_REQUEST_ERROR', {
+                    message: 'Scratch lost connection to',
+                    extensionId: EXTENSION_ID
+                });
+                return;
+            }
+            sessionRuntime = {
+                constructor: runtime.constructor,
+                emit: typeof runtime.emit === 'function' ? runtime.emit.bind(runtime) : () => {},
+                getScratchLinkSocket: type => new ScrubSocket(type)
+            };
+        } else if (!runtime || typeof runtime.getScratchLinkSocket !== 'function') {
+            this._emitPeripheralEvent('PERIPHERAL_REQUEST_ERROR', {
+                message: 'Scratch lost connection to',
+                extensionId: EXTENSION_ID
+            });
+            return;
+        }
+        try {
+            this._session = new ScratchLinkSession(sessionRuntime, {
+                scrubRetry: Boolean(ScrubSocket),
+                onConnected: () => {
+                    if (this._session) this._session.startNotifications();
+                },
+                onMessage: base64 => this._onBytes(base64ToBytes(base64)),
+                onReset: () => {
+                    this._session = null;
+                }
+            });
+        } catch (e) {
+            this._session = null;
+            this._emitPeripheralEvent('PERIPHERAL_REQUEST_ERROR', {
+                message: 'Scratch lost connection to',
+                extensionId: EXTENSION_ID
+            });
+        }
+    }
+
+    /**
      * Connect to the device chosen in scan(). Called by the runtime.
+     * @param {string} id - the peripheral id chosen by the user.
      * @return {Promise} - a Promise that resolves when the connection is ready.
      */
-    async connect () {
+    connect (id) {
+        if (this._session) {
+            this._session.connectPeripheral(id);
+            return Promise.resolve();
+        }
+        return this._connectWebBluetooth();
+    }
+
+    /**
+     * Connect the Web Bluetooth device chosen in scan().
+     * @return {Promise} - a Promise that resolves when the connection is ready.
+     * @private
+     */
+    async _connectWebBluetooth () {
         if (!this._device) {
             this._emitPeripheralEvent('PERIPHERAL_REQUEST_ERROR', {
                 message: 'Scratch lost connection to',
@@ -299,6 +700,13 @@ class MaqueenPeripheral {
      * connection button (via the runtime) and by the disconnect block.
      */
     disconnect () {
+        if (this._session) {
+            const session = this._session;
+            this._session = null;
+            this._connected = false;
+            session.disconnect();
+            return;
+        }
         if (this._server) {
             const server = this._server;
             this._server = null;
@@ -323,6 +731,7 @@ class MaqueenPeripheral {
      * @return {boolean} - whether the micro:bit is connected.
      */
     isConnected () {
+        if (this._session) return this._session.isConnected();
         return Boolean(this._server && this._server.connected);
     }
 
@@ -335,10 +744,18 @@ class MaqueenPeripheral {
      * @return {Promise} - a Promise that resolves when the write has been queued and sent.
      */
     send (command, message) {
-        if (!this._connected || !this._writeChar) return Promise.resolve();
+        if (!this.isConnected()) return Promise.resolve();
         const output = new Uint8Array(message.length + 1);
         output[0] = command; // attach command to beginning of message
         output.set(message, 1);
+        if (this._session) {
+            const session = this._session;
+            this._writeQueue = this._writeQueue
+                .then(() => session.write(bytesToBase64(output)))
+                .catch(() => {});
+            return this._writeQueue;
+        }
+        if (!this._writeChar) return Promise.resolve();
         const writeChar = this._writeChar;
         this._writeQueue = this._writeQueue
             .then(() => writeChar.writeValueWithoutResponse(output))
@@ -347,13 +764,22 @@ class MaqueenPeripheral {
     }
 
     /**
-     * Process the sensor data from the incoming BLE characteristic.
+     * Process the sensor data from a Web Bluetooth notification.
      * @param {Event} event - the characteristicvaluechanged event.
      * @private
      */
     _onFrame (event) {
         const value = event.target.value;
-        const data = new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+        this._onBytes(new Uint8Array(value.buffer, value.byteOffset, value.byteLength));
+    }
+
+    /**
+     * Process one 20-byte sensor frame from the firmware, whichever
+     * transport delivered it.
+     * @param {Uint8Array} data - the frame bytes.
+     * @private
+     */
+    _onBytes (data) {
         if (data.length < 20) return;
 
         this._sensors.buttonA = data[4];
