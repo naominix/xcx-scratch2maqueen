@@ -1192,6 +1192,16 @@ class Scratch2MaqueenBlocks {
             runtime.registerPeripheralExtension(EXTENSION_ID, this._peripheral);
         }
 
+        // Piano-picker previews: the editor emits PLAY_NOTE when a
+        // key is pressed in the note field, and extensions are
+        // expected to sound the pitch themselves (the iRobot Root
+        // extension does the same). Without this, key presses in
+        // the picker stay silent.
+        this._playNoteForPicker = this._playNoteForPicker.bind(this);
+        if (runtime && typeof runtime.on === 'function') {
+            runtime.on('PLAY_NOTE', this._playNoteForPicker);
+        }
+
         // Headlight colors chosen with the V5-only blocks. 0 means
         // that side has not received a color command yet, so the
         // firmware keeps the legacy LED on/off behavior for it.
@@ -1885,6 +1895,49 @@ class Scratch2MaqueenBlocks {
         // MIDI note number to frequency: note 69 is A4 (440 Hz).
         const freq = 440 * Math.pow(2, (note - 69) / 12);
         return this._peripheral.playTone(freq, ms);
+    }
+
+    _playNoteForPicker (midiNote, category) {
+        // The category arrives as either the extension's display
+        // name or its ID, depending on the editor version; accept
+        // both and ignore pickers owned by other extensions.
+        if (category !== this.getInfo().name && category !== EXTENSION_ID) return;
+        const note = Number(midiNote);
+        if (isNaN(note)) return;
+        const frequency = 440 * Math.pow(2, (note - 69) / 12);
+        if (this._peripheral.isConnected()) {
+            this._peripheral.playTone(frequency, 250);
+            return;
+        }
+        // Not connected yet (composing a project): fall back to a
+        // local preview through the editor's audio engine.
+        this._playLocalNotePreview(frequency, 250);
+    }
+
+    _playLocalNotePreview (frequency, durationMs) {
+        const audioContext = this.runtime && this.runtime.audioEngine && this.runtime.audioEngine.audioContext;
+        if (!audioContext || typeof audioContext.createOscillator !== 'function' || typeof audioContext.createGain !== 'function') return false;
+        try {
+            if (audioContext.state === 'suspended' && typeof audioContext.resume === 'function') {
+                const resume = audioContext.resume();
+                if (resume && typeof resume.catch === 'function') resume.catch(() => {});
+            }
+            const oscillator = audioContext.createOscillator();
+            const gain = audioContext.createGain();
+            const now = audioContext.currentTime;
+            const end = now + Math.max(1, durationMs) / 1000;
+            oscillator.type = 'square';
+            oscillator.frequency.setValueAtTime(frequency, now);
+            gain.gain.setValueAtTime(0.08, now);
+            gain.gain.exponentialRampToValueAtTime(0.0001, end);
+            oscillator.connect(gain);
+            gain.connect(audioContext.destination);
+            oscillator.start(now);
+            oscillator.stop(end);
+            return true;
+        } catch (e) {
+            return false;
+        }
     }
 
     playBuzzerNoteMenu (args) {
