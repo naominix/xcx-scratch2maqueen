@@ -539,12 +539,14 @@ class MaqueenPeripheral {
 
     /**
      * The accelerometer reports the gravity direction in the
-     * micro:bit's frame: +X to the right, +Y down the face
-     * toward the edge connector and +Z out of the face. The
-     * micro:bit stands upright in the Maqueen with its face
-     * toward the front of the car, so at rest gravity points
-     * along +Y, the front of the car is +Z and its right side
-     * is +X. Pitch and roll are the tilt of the car, in degrees.
+     * micro:bit's frame: +Y down the face toward the edge
+     * connector, +Z out of the face, and +X toward the left
+     * as seen facing the board. The micro:bit stands upright
+     * in the Maqueen with its face toward the front of the
+     * car, so at rest gravity points along +Y and the front
+     * of the car is +Z. Pitch and roll follow the Scratch
+     * coordinate convention: the front of the car rising and
+     * tilting to the right are positive.
      * @return {number} - pitch in degrees: positive when the front of the car rises.
      */
     get pitch () {
@@ -559,7 +561,7 @@ class MaqueenPeripheral {
     get roll () {
         const x = this._sensors.accelerationX;
         const y = this._sensors.accelerationY;
-        return Math.round(Math.atan2(x, y) * 180 / Math.PI);
+        return Math.round(Math.atan2(-x, y) * 180 / Math.PI);
     }
 
     /**
