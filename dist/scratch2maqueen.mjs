@@ -63,6 +63,7 @@ const BLECommand = {
     CMD_DISPLAY_TEXT: 0x81,
     CMD_DISPLAY_LED: 0x82,
     CMD_UNDERGLOW: 0x83,
+    CMD_TONE: 0x85,
     CMD_SLOT_VALUE: 0xA0
 };
 
@@ -898,6 +899,21 @@ class MaqueenPeripheral {
         }
         return this.send(BLECommand.CMD_UNDERGLOW, bytes);
     }
+
+    /**
+     * Play a tone on the chassis buzzer (command 0x85): the
+     * buzzer is wired to P0, and the firmware plays the tone on
+     * its own fiber. A frequency of 0 stops the current tone.
+     * @param {number} frequency - the frequency in Hz (0-8000).
+     * @param {number} duration - the duration in ms (0-30000).
+     * @return {Promise} - a Promise that resolves when the write has been sent.
+     */
+    playTone (frequency, duration) {
+        const freq = Math.max(0, Math.min(Math.round(frequency) || 0, 8000));
+        const ms = Math.max(0, Math.min(Math.round(duration) || 0, 30000));
+        const bytes = new Uint8Array([freq & 0xff, (freq >> 8) & 0xff, ms & 0xff, (ms >> 8) & 0xff]);
+        return this.send(BLECommand.CMD_TONE, bytes);
+    }
 }
 
 /**
@@ -1385,6 +1401,53 @@ class Scratch2MaqueenBlocks {
                     }),
                     blockType: BlockType.COMMAND
                 },
+                {
+                    opcode: 'playBuzzerTone',
+                    text: formatMessage({
+                        id: 'scratch2maqueen.playBuzzerTone',
+                        default: 'Play buzzer tone [FREQ] Hz for [MS] ms',
+                        description: 'play a tone on the buzzer under the chassis (P0)'
+                    }),
+                    blockType: BlockType.COMMAND,
+                    arguments: {
+                        FREQ: {
+                            type: ArgumentType.NUMBER,
+                            defaultValue: 440
+                        },
+                        MS: {
+                            type: ArgumentType.NUMBER,
+                            defaultValue: 500
+                        }
+                    }
+                },
+                {
+                    opcode: 'playBuzzerNote',
+                    text: formatMessage({
+                        id: 'scratch2maqueen.playBuzzerNote',
+                        default: 'Play buzzer note [NOTE] for [MS] ms',
+                        description: 'play a note on the buzzer under the chassis (P0)'
+                    }),
+                    blockType: BlockType.COMMAND,
+                    arguments: {
+                        NOTE: {
+                            type: ArgumentType.NOTE || ArgumentType.NUMBER,
+                            defaultValue: 60
+                        },
+                        MS: {
+                            type: ArgumentType.NUMBER,
+                            defaultValue: 500
+                        }
+                    }
+                },
+                {
+                    opcode: 'stopBuzzer',
+                    text: formatMessage({
+                        id: 'scratch2maqueen.stopBuzzer',
+                        default: 'Stop buzzer',
+                        description: 'stop the buzzer under the chassis'
+                    }),
+                    blockType: BlockType.COMMAND
+                },
                 '---',
                 {
                     opcode: 'whenButtonPressed',
@@ -1761,6 +1824,26 @@ class Scratch2MaqueenBlocks {
         this._startRainbow();
     }
 
+    playBuzzerTone (args) {
+        const freq = parseInt(args.FREQ, 10);
+        const ms = parseInt(args.MS, 10);
+        if (isNaN(freq) || isNaN(ms)) return;
+        return this._peripheral.playTone(freq, ms);
+    }
+
+    playBuzzerNote (args) {
+        const note = parseInt(args.NOTE, 10);
+        const ms = parseInt(args.MS, 10);
+        if (isNaN(note) || isNaN(ms)) return;
+        // MIDI note number to frequency: note 69 is A4 (440 Hz).
+        const freq = 440 * Math.pow(2, (note - 69) / 12);
+        return this._peripheral.playTone(freq, ms);
+    }
+
+    stopBuzzer () {
+        return this._peripheral.playTone(0, 0);
+    }
+
     /**
      * Start the rainbow animation: the hue offset advances on a
      * timer and a fresh 0x83 frame is sent on every tick, so no
@@ -1900,6 +1983,9 @@ function setupTranslations () {
             'scratch2maqueen.acceleration': '加速度 [AXIS]',
             'scratch2maqueen.pitch': 'ピッチ',
             'scratch2maqueen.roll': 'ロール',
+            'scratch2maqueen.playBuzzerTone': 'ブザーで [FREQ] Hz を [MS] ミリ秒鳴らす',
+            'scratch2maqueen.playBuzzerNote': 'ブザーで音符 [NOTE] を [MS] ミリ秒鳴らす',
+            'scratch2maqueen.stopBuzzer': 'ブザーを止める',
             'scratch2maqueen.leftMotorSpeed': '左モーターの速さを [VALUE] (-255〜255)にする',
             'scratch2maqueen.rightMotorSpeed': '右モーターの速さを [VALUE] (-255〜255)にする',
             'scratch2maqueen.getDistance': '前方の障害物との距離(cm)',
@@ -1936,6 +2022,9 @@ function setupTranslations () {
             'scratch2maqueen.acceleration': 'かそくど [AXIS]',
             'scratch2maqueen.pitch': 'ピッチ',
             'scratch2maqueen.roll': 'ロール',
+            'scratch2maqueen.playBuzzerTone': 'ブザーで [FREQ] Hz を [MS] ミリびょうならす',
+            'scratch2maqueen.playBuzzerNote': 'ブザーでおんぷ [NOTE] を [MS] ミリびょうならす',
+            'scratch2maqueen.stopBuzzer': 'ブザーをとめる',
             'scratch2maqueen.leftMotorSpeed': 'ひだりモーターのはやさを [VALUE] (-255〜255)にする',
             'scratch2maqueen.rightMotorSpeed': 'みぎモーターのはやさを [VALUE] (-255〜255)にする',
             'scratch2maqueen.getDistance': 'ぜんぽうのしょうがいぶつとのきょり(cm)',
