@@ -1154,6 +1154,24 @@ class Scratch2MaqueenBlocks {
         ];
     }
 
+    get NOTE_MENU () {
+        // Note names for the menu-style note picker: two octaves
+        // plus the top C, labelled in solfege with the scientific
+        // name alongside. Values are MIDI note numbers as strings.
+        const solfege = ['ド', 'ド♯', 'レ', 'レ♯', 'ミ', 'ファ', 'ファ♯', 'ソ', 'ソ♯', 'ラ', 'ラ♯', 'シ'];
+        const letters = ['C', 'C♯', 'D', 'D♯', 'E', 'F', 'F♯', 'G', 'G♯', 'A', 'A♯', 'B'];
+        const items = [];
+        for (let note = 48; note <= 72; note++) {
+            const index = note % 12;
+            const octave = Math.floor(note / 12) - 1;
+            items.push({
+                text: `${solfege[index]} (${letters[index]}${octave})`,
+                value: String(note)
+            });
+        }
+        return items;
+    }
+
     /**
      * Construct a set of Maqueen blocks.
      * @param {Runtime} runtime - the Scratch 3.0 runtime.
@@ -1440,6 +1458,26 @@ class Scratch2MaqueenBlocks {
                     }
                 },
                 {
+                    opcode: 'playBuzzerNoteMenu',
+                    text: formatMessage({
+                        id: 'scratch2maqueen.playBuzzerNoteMenu',
+                        default: 'Play buzzer note [NOTE_MENU] for [MS] ms',
+                        description: 'play a note chosen from a menu on the buzzer under the chassis (P0)'
+                    }),
+                    blockType: BlockType.COMMAND,
+                    arguments: {
+                        NOTE_MENU: {
+                            type: ArgumentType.STRING,
+                            menu: 'noteName',
+                            defaultValue: '60'
+                        },
+                        MS: {
+                            type: ArgumentType.NUMBER,
+                            defaultValue: 500
+                        }
+                    }
+                },
+                {
                     opcode: 'stopBuzzer',
                     text: formatMessage({
                         id: 'scratch2maqueen.stopBuzzer',
@@ -1604,6 +1642,10 @@ class Scratch2MaqueenBlocks {
                 axis: {
                     acceptReporters: true,
                     items: this.AXIS_MENU
+                },
+                noteName: {
+                    acceptReporters: true,
+                    items: this.NOTE_MENU
                 }
             }
         };
@@ -1840,6 +1882,10 @@ class Scratch2MaqueenBlocks {
         return this._peripheral.playTone(freq, ms);
     }
 
+    playBuzzerNoteMenu (args) {
+        return this.playBuzzerNote({NOTE: args.NOTE_MENU, MS: args.MS});
+    }
+
     stopBuzzer () {
         return this._peripheral.playTone(0, 0);
     }
@@ -1985,6 +2031,7 @@ function setupTranslations () {
             'scratch2maqueen.roll': 'ロール',
             'scratch2maqueen.playBuzzerTone': 'ブザーで [FREQ] Hz を [MS] ミリ秒鳴らす',
             'scratch2maqueen.playBuzzerNote': 'ブザーで音符 [NOTE] を [MS] ミリ秒鳴らす',
+            'scratch2maqueen.playBuzzerNoteMenu': 'ブザーで音符 [NOTE_MENU] を [MS] ミリ秒鳴らす',
             'scratch2maqueen.stopBuzzer': 'ブザーを止める',
             'scratch2maqueen.leftMotorSpeed': '左モーターの速さを [VALUE] (-255〜255)にする',
             'scratch2maqueen.rightMotorSpeed': '右モーターの速さを [VALUE] (-255〜255)にする',
@@ -2024,6 +2071,7 @@ function setupTranslations () {
             'scratch2maqueen.roll': 'ロール',
             'scratch2maqueen.playBuzzerTone': 'ブザーで [FREQ] Hz を [MS] ミリびょうならす',
             'scratch2maqueen.playBuzzerNote': 'ブザーでおんぷ [NOTE] を [MS] ミリびょうならす',
+            'scratch2maqueen.playBuzzerNoteMenu': 'ブザーでおんぷ [NOTE_MENU] を [MS] ミリびょうならす',
             'scratch2maqueen.stopBuzzer': 'ブザーをとめる',
             'scratch2maqueen.leftMotorSpeed': 'ひだりモーターのはやさを [VALUE] (-255〜255)にする',
             'scratch2maqueen.rightMotorSpeed': 'みぎモーターのはやさを [VALUE] (-255〜255)にする',
