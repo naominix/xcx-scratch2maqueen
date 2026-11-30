@@ -538,6 +538,29 @@ class MaqueenPeripheral {
     }
 
     /**
+     * The micro:bit stands upright in the Maqueen with its face
+     * toward the front of the car, so at rest the "up" direction
+     * in the accelerometer's frame points along -Y, the front of
+     * the car along -Z and its right side along +X. Pitch and
+     * roll are the tilt of that up direction, in degrees.
+     * @return {number} - pitch in degrees: positive when the front of the car rises.
+     */
+    get pitch () {
+        const y = this._sensors.accelerationY;
+        const z = this._sensors.accelerationZ;
+        return Math.round(Math.atan2(-z, -y) * 180 / Math.PI);
+    }
+
+    /**
+     * @return {number} - roll in degrees: positive when the car tilts to the right.
+     */
+    get roll () {
+        const x = this._sensors.accelerationX;
+        const y = this._sensors.accelerationY;
+        return Math.round(Math.atan2(-x, -y) * 180 / Math.PI);
+    }
+
+    /**
      * Emit a peripheral lifecycle event on the runtime, using the
      * same event names and payloads as the vm's WebBLE io class.
      * @param {string} name - the Runtime static event name.
@@ -1474,6 +1497,24 @@ class Scratch2MaqueenBlocks {
                             defaultValue: AxisValues.X
                         }
                     }
+                },
+                {
+                    opcode: 'getPitch',
+                    text: formatMessage({
+                        id: 'scratch2maqueen.pitch',
+                        default: 'pitch',
+                        description: 'pitch angle of the car in degrees (front up is positive)'
+                    }),
+                    blockType: BlockType.REPORTER
+                },
+                {
+                    opcode: 'getRoll',
+                    text: formatMessage({
+                        id: 'scratch2maqueen.roll',
+                        default: 'roll',
+                        description: 'roll angle of the car in degrees (tilting right is positive)'
+                    }),
+                    blockType: BlockType.REPORTER
                 }
             ],
             menus: {
@@ -1822,6 +1863,22 @@ class Scratch2MaqueenBlocks {
             return 0;
         }
     }
+
+    /**
+     * Return the pitch angle of the car.
+     * @return {number} - pitch in degrees (front up is positive, front down is negative).
+     */
+    getPitch () {
+        return this._peripheral.pitch;
+    }
+
+    /**
+     * Return the roll angle of the car.
+     * @return {number} - roll in degrees (tilting right is positive, tilting left is negative).
+     */
+    getRoll () {
+        return this._peripheral.roll;
+    }
 }
 
 function setupTranslations () {
@@ -1837,6 +1894,8 @@ function setupTranslations () {
             'scratch2maqueen.compassHeading': '北からの角度',
             'scratch2maqueen.magneticForce': '磁力',
             'scratch2maqueen.acceleration': '加速度 [AXIS]',
+            'scratch2maqueen.pitch': 'ピッチ',
+            'scratch2maqueen.roll': 'ロール',
             'scratch2maqueen.leftMotorSpeed': '左モーターの速さを [VALUE] (-255〜255)にする',
             'scratch2maqueen.rightMotorSpeed': '右モーターの速さを [VALUE] (-255〜255)にする',
             'scratch2maqueen.getDistance': '前方の障害物との距離(cm)',
@@ -1871,6 +1930,8 @@ function setupTranslations () {
             'scratch2maqueen.compassHeading': 'きたからのかくど',
             'scratch2maqueen.magneticForce': 'じりょく',
             'scratch2maqueen.acceleration': 'かそくど [AXIS]',
+            'scratch2maqueen.pitch': 'ピッチ',
+            'scratch2maqueen.roll': 'ロール',
             'scratch2maqueen.leftMotorSpeed': 'ひだりモーターのはやさを [VALUE] (-255〜255)にする',
             'scratch2maqueen.rightMotorSpeed': 'みぎモーターのはやさを [VALUE] (-255〜255)にする',
             'scratch2maqueen.getDistance': 'ぜんぽうのしょうがいぶつとのきょり(cm)',
