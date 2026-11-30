@@ -1448,7 +1448,12 @@ class Scratch2MaqueenBlocks {
                     blockType: BlockType.COMMAND,
                     arguments: {
                         NOTE: {
-                            type: ArgumentType.NOTE || ArgumentType.NUMBER,
+                            // ArgumentType.NOTE, written as a literal:
+                            // some hosts hand loaded extensions a partial
+                            // ArgumentType table without NOTE, which would
+                            // silently degrade this to a number input and
+                            // lose the piano picker (seen in Scrub).
+                            type: 'note',
                             defaultValue: 60
                         },
                         MS: {
