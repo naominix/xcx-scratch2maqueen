@@ -1202,6 +1202,15 @@ class Scratch2MaqueenBlocks {
             runtime.on('PLAY_NOTE', this._playNoteForPicker);
         }
 
+        // Bumped on STOP_ALL so wait blocks can end their polling
+        // instead of leaving timers behind after a stop.
+        this._waitGeneration = 0;
+        if (runtime && typeof runtime.on === 'function') {
+            runtime.on('STOP_ALL', () => {
+                this._waitGeneration++;
+            });
+        }
+
         // Headlight colors chosen with the V5-only blocks. 0 means
         // that side has not received a color command yet, so the
         // firmware keeps the legacy LED on/off behavior for it.
@@ -1289,6 +1298,21 @@ class Scratch2MaqueenBlocks {
                         description: 'distance to obstacles ahead(cm)'
                     }),
                     blockType: BlockType.REPORTER
+                },
+                {
+                    opcode: 'waitUntilDistanceBelow',
+                    text: formatMessage({
+                        id: 'scratch2maqueen.waitUntilDistanceBelow',
+                        default: 'Wait until the obstacle ahead is within [DIST] cm',
+                        description: 'wait until the distance to the obstacle ahead is DIST cm or less'
+                    }),
+                    blockType: BlockType.COMMAND,
+                    arguments: {
+                        DIST: {
+                            type: ArgumentType.NUMBER,
+                            defaultValue: 10
+                        }
+                    }
                 },
                 {
                     opcode: 'getPatrolLeft',
@@ -1804,6 +1828,27 @@ class Scratch2MaqueenBlocks {
         return this._peripheral.getSlotValue(2);
     }
 
+    waitUntilDistanceBelow (args) {
+        const threshold = Number(args.DIST);
+        if (isNaN(threshold)) return Promise.resolve();
+        const generation = this._waitGeneration;
+        return new Promise(resolve => {
+            const check = () => {
+                const distance = this.getDistance();
+                // A distance of 0 means "no echo", i.e. nothing
+                // ahead within range, so it never ends the wait.
+                // Also end the wait when the project is stopped,
+                // so no polling timers are left behind.
+                if (generation !== this._waitGeneration || (distance > 0 && distance <= threshold)) {
+                    resolve();
+                } else {
+                    setTimeout(check, 50);
+                }
+            };
+            check();
+        });
+    }
+
     getPatrolLeft () {
         let slotValue = this._peripheral.getSlotValue(3);
         let bools = this.splitToBools(slotValue);
@@ -2094,6 +2139,7 @@ function setupTranslations () {
             'scratch2maqueen.leftMotorSpeed': '左モーターの速さを [VALUE] (-255〜255)にする',
             'scratch2maqueen.rightMotorSpeed': '右モーターの速さを [VALUE] (-255〜255)にする',
             'scratch2maqueen.getDistance': '前方の障害物との距離(cm)',
+            'scratch2maqueen.waitUntilDistanceBelow': '前方の障害物が [DIST] cm 以下になるまで待つ',
             'scratch2maqueen.getPatrolLeft': '左側床の明るさ(黒:0, 白:1)',
             'scratch2maqueen.getPatrolRight': '右側床の明るさ(黒:0, 白:1)',
             'scratch2maqueen.ledLeft': '左側LED [LED_STATE]',
@@ -2134,6 +2180,7 @@ function setupTranslations () {
             'scratch2maqueen.leftMotorSpeed': 'ひだりモーターのはやさを [VALUE] (-255〜255)にする',
             'scratch2maqueen.rightMotorSpeed': 'みぎモーターのはやさを [VALUE] (-255〜255)にする',
             'scratch2maqueen.getDistance': 'ぜんぽうのしょうがいぶつとのきょり(cm)',
+            'scratch2maqueen.waitUntilDistanceBelow': 'ぜんぽうのしょうがいぶつが [DIST] cm いかに なるまでまつ',
             'scratch2maqueen.getPatrolLeft': 'ひだりがわゆかのあかるさ(くろ:0, しろ:1)',
             'scratch2maqueen.getPatrolRight': 'みぎがわゆかのあかるさ(くろ:0, しろ:1)',
             'scratch2maqueen.ledLeft': 'ひだりがわLED [LED_STATE]',
